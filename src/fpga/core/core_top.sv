@@ -488,9 +488,12 @@ assign savestate_maxloadsize = ss_pkg::BLOB_BYTES;
 
 wire        ss_save_tgl, ss_load_tgl, ss_done_tgl, ss_done_err;
 wire        ss_pause_req, ss_run, ss_paused;
+wire        ss_step_tgl, ss_step_done_tgl;
 wire [15:0] ss_a;
 wire        ss_we;
 wire  [7:0] ss_d, ss_q;
+wire        ss_load;
+wire        ss_cpu_park, ss_cpu_reset, ss_cpu_resume, ss_cpu_parked, ss_cpu_busy;
 wire        ss_mem_req, ss_mem_we, ss_mem_done;
 wire [21:0] ss_mem_addr;
 wire [15:0] ss_mem_wdata, ss_mem_rdata;
@@ -532,10 +535,18 @@ ss_engine ss_engine (
     .game_id    ( game_id ),
     .pause_req  ( ss_pause_req ),
     .paused     ( ss_paused ),
+    .step_tgl   ( ss_step_tgl ),
+    .step_done_tgl ( ss_step_done_tgl ),
     .ss_a       ( ss_a ),
     .ss_we      ( ss_we ),
     .ss_d       ( ss_d ),
     .ss_q       ( ss_q ),
+    .ss_load    ( ss_load ),
+    .cpu_park   ( ss_cpu_park ),
+    .cpu_reset  ( ss_cpu_reset ),
+    .cpu_resume ( ss_cpu_resume ),
+    .cpu_parked ( ss_cpu_parked ),
+    .cpu_busy   ( ss_cpu_busy ),
     .mem_req    ( ss_mem_req ),
     .mem_we     ( ss_mem_we ),
     .mem_addr   ( ss_mem_addr ),
@@ -552,8 +563,10 @@ ss_gate ss_gate (
     .clk_14     ( clk_14 ),
     .clk_7      ( clk_core_7 ),
     .pause_req  ( ss_pause_req ),
+    .step_tgl   ( ss_step_tgl ),
     .run        ( ss_run ),
-    .paused     ( ss_paused )
+    .paused     ( ss_paused ),
+    .step_done_tgl ( ss_step_done_tgl )
 );
 
 ss_clkgate ss_gate_14 ( .inclk( clk_14 ),     .ena( ss_run ), .outclk( clk_14_game ) );
@@ -1374,7 +1387,13 @@ FPGA_GAUNTLET fpga_gauntlet (
 		.I_SS_A(ss_a),
 		.I_SS_WE(ss_we),
 		.I_SS_D(ss_d),
-		.O_SS_Q(ss_q)
+		.O_SS_Q(ss_q),
+		.I_SS_LOAD(ss_load),
+		.I_SS_PARK(ss_cpu_park),
+		.I_SS_CPU_RESET(ss_cpu_reset),
+		.I_SS_RESUME(ss_cpu_resume),
+		.O_SS_PARKED(ss_cpu_parked),
+		.O_SS_BUSY(ss_cpu_busy)
 );
 
 

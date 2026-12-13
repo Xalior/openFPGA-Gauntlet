@@ -790,6 +790,7 @@ set_global_assignment -name VHDL_FILE ../../external/gauntlet/rtl/gauntlet/VIDEO
 set_global_assignment -name VHDL_FILE ../../external/gauntlet/rtl/gauntlet/TMS5220.vhd
 set_global_assignment -name VHDL_FILE ../../external/gauntlet/rtl/gauntlet/SYNGEN.vhd
 set_global_assignment -name VHDL_FILE ../../external/gauntlet/rtl/gauntlet/SLAPSTIC.vhd
+set_global_assignment -name VHDL_FILE ../../external/gauntlet/rtl/gauntlet/SAVESTATE.vhd
 set_global_assignment -name VHDL_FILE ../../external/gauntlet/rtl/gauntlet/SLAGS.vhd
 set_global_assignment -name VHDL_FILE ../../external/gauntlet/rtl/gauntlet/RGBI.vhd
 set_global_assignment -name VHDL_FILE ../../external/gauntlet/rtl/gauntlet/RAM_2K8.vhd

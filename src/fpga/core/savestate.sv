@@ -5,30 +5,41 @@
 // 00A4 (core_bridge_cmd.v). The state is staged in PSRAM die 0 from word 0,
 // and the Pocket reads or writes it there over the bridge at 0x40000000.
 //
-// Saving: stop the game clocks, copy the game state from the save state bus
-// into PSRAM behind a header, start the game clocks.
-// Loading: check the header the Pocket wrote, stop the game clocks, copy
-// PSRAM back over the save state bus, start the game clocks.
+// Saving: park the 68010 in its save state handler (SS_68K in the arcade
+// SAVESTATE.vhd), stop the game clocks, copy the game state from the save
+// state bus into PSRAM behind a header, start the game clocks and let the
+// 68010 return from the handler.
+// Loading: check the header the Pocket wrote, stop the game clocks, hold the
+// 68010 in reset, copy PSRAM back over the save state bus, run the game
+// clocks for LOAD_STEPS cycles with ss_load high so the registers take their
+// saved values, start the game clocks, and release the 68010, which restarts
+// in the handler and returns to the saved point.
 //
 // Blob layout, in file byte order:
 //   0  "GNTS"
 //   4  format version, 16-bit little endian
 //   6  game id (core_top GAME_ID_*), 16-bit little endian
 //   8  blob length in bytes, 32-bit little endian
-//   12 zero
+//   12 flags, 16-bit little endian: bit 0 set when the 68010 registers are saved
+//   14 zero
 //   16 save state bus bytes 0000 to BFFF, in address order
 //
-// Format version 1: game RAMs and EEPROM only.
+// Format version 2: game RAMs, EEPROM, the 68010 and 6502 registers, and the
+// other registers of the main, video and sound boards. Not the sound chips.
+// Without the 68010 flag (the 68010 did not reach its handler, for instance
+// because it was held in reset), a load restarts the 68010 from its reset
+// vectors.
 //
 
 `default_nettype none
 
 package ss_pkg;
-    localparam [15:0] SS_VERSION  = 16'd1;
+    localparam [15:0] SS_VERSION  = 16'd2;
     localparam [15:0] HDR_WORDS   = 16'd8;
     localparam [15:0] SS_WORDS    = 16'h6000;     // save state bus bytes 0000-BFFF
     localparam [31:0] BLOB_BYTES  = {15'h0, HDR_WORDS + SS_WORDS, 1'b0};
     localparam [31:0] BLOB_ADDR   = 32'h40000000;
+    localparam [2:0]  LOAD_STEPS  = 3'd4;           // see SAVESTATE.vhd and T65 reset
 endpackage
 
 
@@ -44,12 +55,18 @@ endpackage
 // therefore always stops and restarts at the same point of the clk_7 cycle,
 // with no clock edge lost or added on either clock.
 //
+// While paused, each change of step_tgl lets exactly one clk_7 cycle (two
+// clk_14 cycles) through. step_done_tgl changes once that cycle is over and
+// the clocks are stopped again.
+//
 module ss_gate (
     input  wire clk_14,
     input  wire clk_7,
     input  wire pause_req,      // asynchronous
+    input  wire step_tgl,       // asynchronous
     output reg  run = 1'b1,     // enable for both clock gates
-    output reg  paused = 1'b0   // the game clocks are stopped
+    output reg  paused = 1'b0,  // the game clocks are stopped
+    output reg  step_done_tgl = 1'b0
 );
 
     reg t7 = 1'b0;
@@ -57,14 +74,37 @@ module ss_gate (
 
     reg       t7_s = 1'b0;
     reg [1:0] req_s = 2'b00;
+    reg [2:0] step_s = 3'b000;
+    reg       step_pend = 1'b0;
+    reg       stepping = 1'b0;     // run is high for a single step
+    reg       ending = 1'b0;       // the step cycle is ending
 
     always @(posedge clk_14) begin
         req_s  <= {req_s[0], pause_req};
+        step_s <= {step_s[1:0], step_tgl};
         t7_s   <= t7;
+        if (step_s[2] != step_s[1])
+            step_pend <= 1'b1;
         // t7 toggled since the last clk_14 edge: clk_7 is in its high half
-        if (t7 != t7_s)
-            run <= ~req_s[1];
-        paused <= ~run;
+        if (t7 != t7_s) begin
+            if (stepping) begin
+                run      <= ~req_s[1];
+                stepping <= 1'b0;
+                ending   <= 1'b1;
+            end else if (ending) begin
+                // the gates took run low at the clk_7 falling edge before this
+                ending        <= 1'b0;
+                step_done_tgl <= ~step_done_tgl;
+                run           <= ~req_s[1];
+            end else if (step_pend && !run && req_s[1]) begin
+                step_pend <= 1'b0;
+                run       <= 1'b1;
+                stepping  <= 1'b1;
+            end else begin
+                run <= ~req_s[1];
+            end
+        end
+        paused <= ~run | stepping;
     end
 
 endmodule
@@ -146,7 +186,8 @@ endmodule
 
 
 //
-// Moves the state between the save state bus and PSRAM, on clk_sys.
+// Moves the state between the save state bus and PSRAM, on clk_sys, and
+// steps the 68010 and the game clocks through a save or a load.
 //
 module ss_engine (
     input  wire        clk,
@@ -159,12 +200,22 @@ module ss_engine (
 
     output reg         pause_req = 1'b0,
     input  wire        paused,         // asynchronous, from ss_gate
+    output reg         step_tgl = 1'b0,
+    input  wire        step_done_tgl,  // asynchronous, from ss_gate
 
     // save state bus of FPGA_GAUNTLET, read data two edges after the address
     output reg  [15:0] ss_a = 16'h0,
     output reg         ss_we = 1'b0,
     output reg  [7:0]  ss_d = 8'h0,
     input  wire [7:0]  ss_q,
+    output reg         ss_load = 1'b0, // changed only while the game clocks are stopped
+
+    // 68010 save and restore of FPGA_GAUNTLET
+    output reg         cpu_park = 1'b0,
+    output reg         cpu_reset = 1'b0,
+    output reg         cpu_resume = 1'b0,
+    input  wire        cpu_parked,     // asynchronous
+    input  wire        cpu_busy,       // asynchronous
 
     // PSRAM word access through ss_mem
     output reg         mem_req = 1'b0,
@@ -178,20 +229,30 @@ module ss_engine (
 
     reg [2:0] save_s = 3'b000;
     reg [2:0] load_s = 3'b000;
+    reg [2:0] step_s = 3'b000;
     reg [1:0] paused_s = 2'b00;
+    reg [1:0] parked_s = 2'b00;
+    reg [1:0] busy_s = 2'b00;
     reg [1:0] gid_s0 = 2'b00, gid_s1 = 2'b00;
 
     always @(posedge clk) begin
         save_s   <= {save_s[1:0], save_tgl};
         load_s   <= {load_s[1:0], load_tgl};
+        step_s   <= {step_s[1:0], step_done_tgl};
         paused_s <= {paused_s[0], paused};
+        parked_s <= {parked_s[0], cpu_parked};
+        busy_s   <= {busy_s[0], cpu_busy};
         gid_s0   <= game_id;
         gid_s1   <= gid_s0;
     end
 
     wire is_paused = paused_s[1];
+    wire is_parked = parked_s[1];
+    wire is_busy   = busy_s[1];
 
-    function automatic [15:0] header_word(input [2:0] i, input [1:0] gid);
+    reg [15:0] flags = 16'h0;          // header word 6: bit 0, 68010 registers saved
+
+    function automatic [15:0] header_word(input [2:0] i, input [1:0] gid, input [15:0] f);
         case (i)
             3'd0: header_word = {8'h4E, 8'h47};    // "GN"
             3'd1: header_word = {8'h53, 8'h54};    // "TS"
@@ -199,22 +260,28 @@ module ss_engine (
             3'd3: header_word = {14'h0, gid};
             3'd4: header_word = BLOB_BYTES[15:0];
             3'd5: header_word = BLOB_BYTES[31:16];
+            3'd6: header_word = f;
             default: header_word = 16'h0;
         endcase
     endfunction
 
     localparam [3:0]
         S_IDLE      = 4'd0,
-        S_SV_PAUSE  = 4'd1,
-        S_SV_HDR    = 4'd2,
-        S_SV_RD     = 4'd3,
-        S_SV_WR     = 4'd4,
-        S_LD_HDR    = 4'd5,
-        S_LD_PAUSE  = 4'd6,
-        S_LD_RD     = 4'd7,
-        S_LD_WR     = 4'd8,
-        S_RESUME    = 4'd9,
-        S_MEM_WAIT  = 4'd10;
+        S_SV_PARK   = 4'd1,
+        S_SV_PAUSE  = 4'd2,
+        S_SV_HDR    = 4'd3,
+        S_SV_RD     = 4'd4,
+        S_SV_WR     = 4'd5,
+        S_LD_HDR    = 4'd6,
+        S_LD_PAUSE  = 4'd7,
+        S_LD_RD     = 4'd8,
+        S_LD_WR     = 4'd9,
+        S_LD_STEP   = 4'd10,
+        S_LD_STEPW  = 4'd11,
+        S_RESUME    = 4'd12,
+        S_LD_BOOT   = 4'd13,
+        S_FINISH    = 4'd14,
+        S_MEM_WAIT  = 4'd15;
 
     localparam [21:0] DATA_WORD0 = {6'h0, HDR_WORDS};
     localparam [15:0] LAST_WORD  = SS_WORDS - 16'd1;
@@ -225,26 +292,41 @@ module ss_engine (
     reg        half = 1'b0;        // 0: low byte (even address), 1: high byte
     reg [1:0]  wait_cnt = 2'd0;
     reg [15:0] wbuf = 16'h0;
+    reg [2:0]  nstep = 3'd0;
+    reg [17:0] tmo = 18'h0;        // 2.8 ms at 93 MHz
 
     always @(posedge clk) begin
         mem_req <= 1'b0;
         ss_we   <= 1'b0;
+        tmo     <= tmo + 18'd1;
 
         case (state)
         S_IDLE: begin
-            pause_req <= 1'b0;
-            word      <= 16'h0;
+            pause_req  <= 1'b0;
+            word       <= 16'h0;
+            tmo        <= 18'h0;
             if (save_s[2] != save_s[1]) begin
-                done_err  <= 1'b0;
-                pause_req <= 1'b1;
-                state     <= S_SV_PAUSE;
+                done_err   <= 1'b0;
+                cpu_resume <= 1'b0;
+                cpu_park   <= 1'b1;
+                state      <= S_SV_PARK;
             end else if (load_s[2] != load_s[1]) begin
-                done_err  <= 1'b0;
-                state     <= S_LD_HDR;
+                done_err   <= 1'b0;
+                cpu_resume <= 1'b0;
+                state      <= S_LD_HDR;
             end
         end
 
         // ---- save ----
+        S_SV_PARK: begin
+            // the 68010 is waiting in its handler, or it did not get there in time
+            if (is_parked || &tmo) begin
+                flags     <= {15'h0, is_parked};
+                pause_req <= 1'b1;
+                state     <= S_SV_PAUSE;
+            end
+        end
+
         S_SV_PAUSE: begin
             if (is_paused) state <= S_SV_HDR;
         end
@@ -253,7 +335,7 @@ module ss_engine (
             mem_req   <= 1'b1;
             mem_we    <= 1'b1;
             mem_addr  <= {6'h0, word};
-            mem_wdata <= header_word(word[2:0], gid_s1);
+            mem_wdata <= header_word(word[2:0], gid_s1, flags);
             if (word == HDR_WORDS - 16'd1) begin
                 word      <= 16'h0;
                 half      <= 1'b0;
@@ -301,7 +383,7 @@ module ss_engine (
 
         // ---- load ----
         S_LD_HDR: begin
-            // read header words 0..5, then check them in S_MEM_WAIT
+            // read header words 0..6, check 0..5 and keep 6 in S_MEM_WAIT
             mem_req   <= 1'b1;
             mem_we    <= 1'b0;
             mem_addr  <= {6'h0, word};
@@ -311,8 +393,10 @@ module ss_engine (
 
         S_LD_PAUSE: begin
             if (is_paused) begin
-                word  <= 16'h0;
-                state <= S_LD_RD;
+                cpu_reset  <= 1'b1;
+                cpu_resume <= flags[0];
+                word       <= 16'h0;
+                state      <= S_LD_RD;
             end
         end
 
@@ -335,7 +419,9 @@ module ss_engine (
                 ss_d <= wbuf[15:8];
                 half <= 1'b0;
                 if (word == LAST_WORD) begin
-                    state <= S_RESUME;
+                    ss_load <= 1'b1;
+                    nstep   <= 3'd0;
+                    state   <= S_LD_STEP;
                 end else begin
                     word  <= word + 16'd1;
                     state <= S_LD_RD;
@@ -343,13 +429,49 @@ module ss_engine (
             end
         end
 
+        S_LD_STEP: begin
+            // one game clock cycle with ss_load high
+            step_tgl <= ~step_tgl;
+            nstep    <= nstep + 3'd1;
+            state    <= S_LD_STEPW;
+        end
+
+        S_LD_STEPW: begin
+            if (step_s[2] != step_s[1]) begin
+                if (nstep == LOAD_STEPS) begin
+                    ss_load <= 1'b0;
+                    state   <= S_RESUME;
+                end else begin
+                    state   <= S_LD_STEP;
+                end
+            end
+        end
+
         // ---- end ----
         S_RESUME: begin
-            pause_req <= 1'b0;
             // done_err was set at least one cycle before done_tgl changes
-            if (!is_paused) begin
-                done_tgl <= ~done_tgl;
-                state    <= S_IDLE;
+            pause_req <= 1'b0;
+            cpu_park  <= 1'b0;
+            tmo       <= 18'h0;
+            if (!is_paused)
+                state <= cpu_reset ? S_LD_BOOT : S_FINISH;
+        end
+
+        S_LD_BOOT: begin
+            // the game clocks run a few cycles with the 68010 still in reset
+            if (tmo == 18'd255) begin
+                cpu_reset <= 1'b0;
+                tmo       <= 18'h0;
+                state     <= S_FINISH;
+            end
+        end
+
+        S_FINISH: begin
+            // the 68010 has returned from the handler, or never entered it
+            if ((!is_busy && !is_parked) || &tmo) begin
+                cpu_resume <= 1'b0;
+                done_tgl   <= ~done_tgl;
+                state      <= S_IDLE;
             end
         end
 
@@ -358,13 +480,14 @@ module ss_engine (
                 wbuf  <= mem_rdata;
                 state <= ret_state;
                 if (ret_state == S_LD_HDR) begin
-                    if (mem_rdata != header_word(word[2:0], gid_s1)) begin
+                    if (word == 16'd6) begin
+                        flags     <= mem_rdata;
+                        pause_req <= 1'b1;
+                        state     <= S_LD_PAUSE;
+                    end else if (mem_rdata != header_word(word[2:0], gid_s1, 16'h0)) begin
                         // not a state of this format for this game: leave the game running
                         done_err <= 1'b1;
                         state    <= S_RESUME;
-                    end else if (word == 16'd5) begin
-                        pause_req <= 1'b1;
-                        state     <= S_LD_PAUSE;
                     end else begin
                         word <= word + 16'd1;
                     end
