@@ -260,18 +260,7 @@ assign port_tran_sd = 1'bz;
 assign port_tran_sd_dir = 1'b0;     // SD is input and not used
 
 // tie off the rest of the pins we are not using
-assign cram0_a = 'h0;
-assign cram0_dq = {16{1'bZ}};
-assign cram0_clk = 0;
-assign cram0_adv_n = 1;
-assign cram0_cre = 0;
-assign cram0_ce0_n = 1;
-assign cram0_ce1_n = 1;
-assign cram0_oe_n = 1;
-assign cram0_we_n = 1;
-assign cram0_ub_n = 1;
-assign cram0_lb_n = 1;
-
+// (cram0 holds save states, see Save states below)
 assign cram1_a = 'h0;
 assign cram1_dq = {16{1'bZ}};
 assign cram1_clk = 0;
@@ -318,6 +307,9 @@ always @(*) begin
         // example
         // bridge_rd_data <= example_device_data;
         bridge_rd_data <= 0;
+    end
+    32'h4xxxxxxx: begin
+        bridge_rd_data <= ss_bridge_rd_data;
     end
     32'hF8xxxxxx: begin
         bridge_rd_data <= cmd_bridge_rd_data;
@@ -482,6 +474,172 @@ end
 wire osnotify_inmenu_s;
 
 synch_3 OSD_S (osnotify_inmenu, osnotify_inmenu_s, clk_sys);
+
+///////////////////////////////////////////////
+// Save states
+///////////////////////////////////////////////
+
+// The Pocket reads and writes the blob over the bridge at savestate_addr.
+// It is staged in PSRAM (cram0), see savestate.sv.
+assign savestate_supported   = 1'b1;
+assign savestate_addr        = ss_pkg::BLOB_ADDR;
+assign savestate_size        = ss_pkg::BLOB_BYTES;
+assign savestate_maxloadsize = ss_pkg::BLOB_BYTES;
+
+wire        ss_save_tgl, ss_load_tgl, ss_done_tgl, ss_done_err;
+wire        ss_pause_req, ss_run, ss_paused;
+wire [15:0] ss_a;
+wire        ss_we;
+wire  [7:0] ss_d, ss_q;
+wire        ss_mem_req, ss_mem_we, ss_mem_done;
+wire [21:0] ss_mem_addr;
+wire [15:0] ss_mem_wdata, ss_mem_rdata;
+wire        ss_ld_we;
+wire [27:0] ss_ld_addr;
+wire [15:0] ss_ld_data;
+wire        ss_br_req, ss_br_done;
+wire [21:0] ss_br_addr;
+wire [15:0] ss_br_rdata;
+wire [31:0] ss_bridge_rd_data;
+wire        ss_p_req, ss_p_we, ss_p_busy;
+wire [21:0] ss_p_addr;
+wire [15:0] ss_p_wdata, ss_p_rdata;
+
+ss_host ss_host (
+    .clk_74a                ( clk_74a ),
+    .savestate_start        ( savestate_start ),
+    .savestate_start_ack    ( savestate_start_ack ),
+    .savestate_start_busy   ( savestate_start_busy ),
+    .savestate_start_ok     ( savestate_start_ok ),
+    .savestate_start_err    ( savestate_start_err ),
+    .savestate_load         ( savestate_load ),
+    .savestate_load_ack     ( savestate_load_ack ),
+    .savestate_load_busy    ( savestate_load_busy ),
+    .savestate_load_ok      ( savestate_load_ok ),
+    .savestate_load_err     ( savestate_load_err ),
+    .save_tgl               ( ss_save_tgl ),
+    .load_tgl               ( ss_load_tgl ),
+    .done_tgl               ( ss_done_tgl ),
+    .done_err               ( ss_done_err )
+);
+
+ss_engine ss_engine (
+    .clk        ( clk_sys ),
+    .save_tgl   ( ss_save_tgl ),
+    .load_tgl   ( ss_load_tgl ),
+    .done_tgl   ( ss_done_tgl ),
+    .done_err   ( ss_done_err ),
+    .game_id    ( game_id ),
+    .pause_req  ( ss_pause_req ),
+    .paused     ( ss_paused ),
+    .ss_a       ( ss_a ),
+    .ss_we      ( ss_we ),
+    .ss_d       ( ss_d ),
+    .ss_q       ( ss_q ),
+    .mem_req    ( ss_mem_req ),
+    .mem_we     ( ss_mem_we ),
+    .mem_addr   ( ss_mem_addr ),
+    .mem_wdata  ( ss_mem_wdata ),
+    .mem_done   ( ss_mem_done ),
+    .mem_rdata  ( ss_mem_rdata )
+);
+
+// the game clocks, stopped while a save state is taken or restored
+wire clk_14_game;
+wire clk_7_game;
+
+ss_gate ss_gate (
+    .clk_14     ( clk_14 ),
+    .clk_7      ( clk_core_7 ),
+    .pause_req  ( ss_pause_req ),
+    .run        ( ss_run ),
+    .paused     ( ss_paused )
+);
+
+ss_clkgate ss_gate_14 ( .inclk( clk_14 ),     .ena( ss_run ), .outclk( clk_14_game ) );
+ss_clkgate ss_gate_7  ( .inclk( clk_core_7 ), .ena( ss_run ), .outclk( clk_7_game ) );
+
+// bridge writes of the blob
+data_loader #(
+    .ADDRESS_MASK_UPPER_4(4'h4),
+    .ADDRESS_SIZE(28),
+    .WRITE_MEM_CLOCK_DELAY(24),
+    .WRITE_MEM_EN_CYCLE_LENGTH(1),
+    .OUTPUT_WORD_SIZE(2)
+) ss_loader (
+    .clk_74a                ( clk_74a ),
+    .clk_memory             ( clk_sys ),
+    .bridge_wr              ( bridge_wr ),
+    .bridge_endian_little   ( bridge_endian_little ),
+    .bridge_addr            ( bridge_addr ),
+    .bridge_wr_data         ( bridge_wr_data ),
+    .write_en               ( ss_ld_we ),
+    .write_addr             ( ss_ld_addr ),
+    .write_data             ( ss_ld_data )
+);
+
+// bridge reads of the blob
+reg ss_flush = 1'b0;
+always @(posedge clk_74a)
+    ss_flush <= savestate_start_busy | savestate_load_busy | (bridge_wr && bridge_addr[31:28] == 4'h4);
+
+ss_bridge_rd ss_bridge_rd (
+    .clk_74a        ( clk_74a ),
+    .bridge_rd      ( bridge_rd ),
+    .bridge_addr    ( bridge_addr ),
+    .bridge_rd_data ( ss_bridge_rd_data ),
+    .flush          ( ss_flush ),
+    .clk_sys        ( clk_sys ),
+    .br_req         ( ss_br_req ),
+    .br_addr        ( ss_br_addr ),
+    .br_done        ( ss_br_done ),
+    .br_rdata       ( ss_br_rdata )
+);
+
+ss_mem ss_mem (
+    .clk        ( clk_sys ),
+    .ld_we      ( ss_ld_we ),
+    .ld_addr    ( ss_ld_addr ),
+    .ld_data    ( ss_ld_data ),
+    .br_req     ( ss_br_req ),
+    .br_addr    ( ss_br_addr ),
+    .br_done    ( ss_br_done ),
+    .br_rdata   ( ss_br_rdata ),
+    .eng_req    ( ss_mem_req ),
+    .eng_we     ( ss_mem_we ),
+    .eng_addr   ( ss_mem_addr ),
+    .eng_wdata  ( ss_mem_wdata ),
+    .eng_done   ( ss_mem_done ),
+    .eng_rdata  ( ss_mem_rdata ),
+    .p_req      ( ss_p_req ),
+    .p_we       ( ss_p_we ),
+    .p_addr     ( ss_p_addr ),
+    .p_wdata    ( ss_p_wdata ),
+    .p_busy     ( ss_p_busy ),
+    .p_rdata    ( ss_p_rdata )
+);
+
+psram_async ss_psram (
+    .clk        ( clk_sys ),
+    .req        ( ss_p_req ),
+    .we         ( ss_p_we ),
+    .addr       ( ss_p_addr ),
+    .wdata      ( ss_p_wdata ),
+    .busy       ( ss_p_busy ),
+    .rdata      ( ss_p_rdata ),
+    .rvalid     ( ),
+    .cram_a     ( cram0_a ),
+    .cram_dq    ( cram0_dq ),
+    .cram_clk   ( cram0_clk ),
+    .cram_adv_n ( cram0_adv_n ),
+    .cram_cre   ( cram0_cre ),
+    .cram_ce0_n ( cram0_ce0_n ),
+    .cram_ce1_n ( cram0_ce1_n ),
+    .cram_oe_n  ( cram0_oe_n ),
+    .cram_we_n  ( cram0_we_n ),
+    .cram_ub_n  ( cram0_ub_n ),
+    .cram_lb_n  ( cram0_lb_n )
+);
 
 ///////////////////////////////////////////////
 // ROM
@@ -783,6 +941,10 @@ reg [23:0] video_rgb_reg;
 reg hs_prev;
 reg vs_prev;
 
+// the game's syncs and blanking stand still while it is paused
+reg [1:0] ss_paused_v = 2'b00;
+always @(posedge clk_core_7) ss_paused_v <= {ss_paused_v[0], ss_paused};
+
 assign video_rgb_clock = clk_core_7;
 assign video_rgb_clock_90 = clk_core_7_90deg;
 
@@ -796,7 +958,7 @@ always @(posedge clk_core_7) begin
     video_de_reg <= 0;
     
     video_rgb_reg <= 24'd0;
-    if (~(~vblank_core || ~hblank_core)) begin
+    if (~(~vblank_core || ~hblank_core) && ~ss_paused_v[1]) begin
         video_de_reg <= 1;
         video_rgb_reg[23:16]  <= {2{r_conv}};
         video_rgb_reg[15:8]   <= {2{g_conv}};        
@@ -1146,8 +1308,8 @@ assign misc_inputs = {~service_mode, ~coin1_muxed, ~coin2_muxed, ~coin3_muxed, ~
 //---------------------------------------------
 FPGA_GAUNTLET fpga_gauntlet (
 
-		.I_CLK_14M(clk_14),  //			: in	std_logic;
-		.I_CLK_7M(clk_core_7), 	//			: in	std_logic;
+		.I_CLK_14M(clk_14_game),  //			: in	std_logic;
+		.I_CLK_7M(clk_7_game), 	//			: in	std_logic;
 
 		// -- Active high reset
 		.I_RESET(~reset_n || manual_reset), 	//			: in	std_logic;
@@ -1205,7 +1367,14 @@ FPGA_GAUNTLET fpga_gauntlet (
 
 		.O_AP_EN(ap_en),
 		.O_AP_ADDR(ap_addr),
-		.I_AP_DATA(ap_data)
+		.I_AP_DATA(ap_data),
+
+		// save state bus
+		.I_SS_CLK(clk_sys),
+		.I_SS_A(ss_a),
+		.I_SS_WE(ss_we),
+		.I_SS_D(ss_d),
+		.O_SS_Q(ss_q)
 );
 
 
