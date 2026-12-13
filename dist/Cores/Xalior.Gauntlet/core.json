@@ -7,7 +7,7 @@
             "description": "Gauntlet sleep build: save states and sleep",
             "author": "Xalior",
             "url": "https://github.com/Xalior/openFPGA-Gauntlet",
-            "version": "0.0.1-sleep.2",
+            "version": "0.0.1-sleep.3",
             "date_release": "2026-12-13"
         },
         "framework": {

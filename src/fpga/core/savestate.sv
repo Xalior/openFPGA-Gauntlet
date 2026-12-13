@@ -11,9 +11,10 @@
 // 68010 return from the handler.
 // Loading: check the header the Pocket wrote, stop the game clocks, hold the
 // 68010 in reset, copy PSRAM back over the save state bus, run the game
-// clocks for LOAD_STEPS cycles with ss_load high so the registers take their
-// saved values, start the game clocks, and release the 68010, which restarts
-// in the handler and returns to the saved point.
+// clocks with ss_load high, at least LOAD_STEPS cycles and until ss_load_busy
+// falls, so the registers take their saved values and the YM2151 is rebuilt
+// from its register shadow, start the game clocks, and release the 68010,
+// which restarts in the handler and returns to the saved point.
 //
 // Blob layout, in file byte order:
 //   0  "GNTS"
@@ -24,8 +25,9 @@
 //   14 zero
 //   16 save state bus bytes 0000 to BFFF, in address order
 //
-// Format version 2: game RAMs, EEPROM, the 68010 and 6502 registers, and the
-// other registers of the main, video and sound boards. Not the sound chips.
+// Format version 3: game RAMs, EEPROM, the 68010 and 6502 registers, the
+// other registers of the main, video and sound boards, the TMS5220 and POKEY
+// registers, and the YM2151 register shadow.
 // Without the 68010 flag (the 68010 did not reach its handler, for instance
 // because it was held in reset), a load restarts the 68010 from its reset
 // vectors.
@@ -34,12 +36,13 @@
 `default_nettype none
 
 package ss_pkg;
-    localparam [15:0] SS_VERSION  = 16'd2;
+    localparam [15:0] SS_VERSION  = 16'd3;
     localparam [15:0] HDR_WORDS   = 16'd8;
     localparam [15:0] SS_WORDS    = 16'h6000;     // save state bus bytes 0000-BFFF
     localparam [31:0] BLOB_BYTES  = {15'h0, HDR_WORDS + SS_WORDS, 1'b0};
     localparam [31:0] BLOB_ADDR   = 32'h40000000;
-    localparam [2:0]  LOAD_STEPS  = 3'd4;           // see SAVESTATE.vhd and T65 reset
+    localparam [15:0] LOAD_STEPS  = 16'd4;          // see SAVESTATE.vhd and T65 reset
+    localparam [15:0] MAX_STEPS   = 16'hFFFF;       // the YM2151 replay needs about 11,400
 endpackage
 
 
@@ -209,6 +212,7 @@ module ss_engine (
     output reg  [7:0]  ss_d = 8'h0,
     input  wire [7:0]  ss_q,
     output reg         ss_load = 1'b0, // changed only while the game clocks are stopped
+    input  wire        ss_load_busy,   // the load needs more game clock cycles; stable while stopped
 
     // 68010 save and restore of FPGA_GAUNTLET
     output reg         cpu_park = 1'b0,
@@ -233,6 +237,7 @@ module ss_engine (
     reg [1:0] paused_s = 2'b00;
     reg [1:0] parked_s = 2'b00;
     reg [1:0] busy_s = 2'b00;
+    reg [1:0] ld_busy_s = 2'b00;
     reg [1:0] gid_s0 = 2'b00, gid_s1 = 2'b00;
 
     always @(posedge clk) begin
@@ -242,6 +247,7 @@ module ss_engine (
         paused_s <= {paused_s[0], paused};
         parked_s <= {parked_s[0], cpu_parked};
         busy_s   <= {busy_s[0], cpu_busy};
+        ld_busy_s <= {ld_busy_s[0], ss_load_busy};
         gid_s0   <= game_id;
         gid_s1   <= gid_s0;
     end
@@ -292,7 +298,7 @@ module ss_engine (
     reg        half = 1'b0;        // 0: low byte (even address), 1: high byte
     reg [1:0]  wait_cnt = 2'd0;
     reg [15:0] wbuf = 16'h0;
-    reg [2:0]  nstep = 3'd0;
+    reg [15:0] nstep = 16'h0;
     reg [17:0] tmo = 18'h0;        // 2.8 ms at 93 MHz
 
     always @(posedge clk) begin
@@ -420,7 +426,7 @@ module ss_engine (
                 half <= 1'b0;
                 if (word == LAST_WORD) begin
                     ss_load <= 1'b1;
-                    nstep   <= 3'd0;
+                    nstep   <= 16'h0;
                     state   <= S_LD_STEP;
                 end else begin
                     word  <= word + 16'd1;
@@ -432,13 +438,13 @@ module ss_engine (
         S_LD_STEP: begin
             // one game clock cycle with ss_load high
             step_tgl <= ~step_tgl;
-            nstep    <= nstep + 3'd1;
+            nstep    <= nstep + 16'd1;
             state    <= S_LD_STEPW;
         end
 
         S_LD_STEPW: begin
             if (step_s[2] != step_s[1]) begin
-                if (nstep == LOAD_STEPS) begin
+                if ((nstep >= LOAD_STEPS && !ld_busy_s[1]) || nstep == MAX_STEPS) begin
                     ss_load <= 1'b0;
                     state   <= S_RESUME;
                 end else begin

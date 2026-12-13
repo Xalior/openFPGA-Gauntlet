@@ -492,7 +492,7 @@ wire        ss_step_tgl, ss_step_done_tgl;
 wire [15:0] ss_a;
 wire        ss_we;
 wire  [7:0] ss_d, ss_q;
-wire        ss_load;
+wire        ss_load, ss_load_busy;
 wire        ss_cpu_park, ss_cpu_reset, ss_cpu_resume, ss_cpu_parked, ss_cpu_busy;
 wire        ss_mem_req, ss_mem_we, ss_mem_done;
 wire [21:0] ss_mem_addr;
@@ -542,6 +542,7 @@ ss_engine ss_engine (
     .ss_d       ( ss_d ),
     .ss_q       ( ss_q ),
     .ss_load    ( ss_load ),
+    .ss_load_busy ( ss_load_busy ),
     .cpu_park   ( ss_cpu_park ),
     .cpu_reset  ( ss_cpu_reset ),
     .cpu_resume ( ss_cpu_resume ),
@@ -1389,6 +1390,7 @@ FPGA_GAUNTLET fpga_gauntlet (
 		.I_SS_D(ss_d),
 		.O_SS_Q(ss_q),
 		.I_SS_LOAD(ss_load),
+		.O_SS_LOAD_BUSY(ss_load_busy),
 		.I_SS_PARK(ss_cpu_park),
 		.I_SS_CPU_RESET(ss_cpu_reset),
 		.I_SS_RESUME(ss_cpu_resume),
