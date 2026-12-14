@@ -790,6 +790,8 @@ set_global_assignment -name VHDL_FILE ../../external/gauntlet/rtl/gauntlet/VIDEO
 set_global_assignment -name VHDL_FILE ../../external/gauntlet/rtl/gauntlet/TMS5220.vhd
 set_global_assignment -name VHDL_FILE ../../external/gauntlet/rtl/gauntlet/SYNGEN.vhd
 set_global_assignment -name VHDL_FILE ../../external/gauntlet/rtl/gauntlet/SLAPSTIC.vhd
+set_global_assignment -name VHDL_FILE ../../external/gauntlet/rtl/gauntlet/SAVESTATE.vhd
+set_global_assignment -name VHDL_FILE ../../external/gauntlet/rtl/gauntlet/JT51_SS.vhd
 set_global_assignment -name VHDL_FILE ../../external/gauntlet/rtl/gauntlet/SLAGS.vhd
 set_global_assignment -name VHDL_FILE ../../external/gauntlet/rtl/gauntlet/RGBI.vhd
 set_global_assignment -name VHDL_FILE ../../external/gauntlet/rtl/gauntlet/RAM_2K8.vhd
@@ -803,6 +805,14 @@ set_global_assignment -name VHDL_FILE ../../external/gauntlet/rtl/gauntlet/GAUNT
 set_global_assignment -name VHDL_FILE ../../external/gauntlet/rtl/gauntlet/CRAMS.vhd
 set_global_assignment -name VHDL_FILE ../../external/gauntlet/rtl/gauntlet/AUDIO.vhd
 set_global_assignment -name VHDL_FILE core/rom_storage.vhd
+# 276027: read-during-write is undefined between the two ports of an inferred
+# dual-clock RAM. The game RAMs have a second port on clk_sys for save states,
+# used only while the game clocks are stopped, so the ports are never active
+# together. No other RAM in this design is inferred with two clocks.
+set_global_assignment -name MESSAGE_DISABLE 276027
+set_global_assignment -name SYSTEMVERILOG_FILE core/savestate.sv
+set_global_assignment -name SYSTEMVERILOG_FILE core/psram_async.sv
+set_global_assignment -name VERILOG_FILE core/ss_clkgate.v
 set_global_assignment -name SYSTEMVERILOG_FILE core/core_top.sv
 set_global_assignment -name SYSTEMVERILOG_FILE core/data_unloader.sv
 set_global_assignment -name SYSTEMVERILOG_FILE core/sync_fifo.sv
