@@ -4,11 +4,11 @@
         "metadata": {
             "platform_ids": ["gauntlet"],
             "shortname": "Gauntlet",
-            "description": "Gauntlet sleep build: save states and sleep",
+            "description": "Atari's Gauntlet, with save states and sleep",
             "author": "Xalior",
             "url": "https://github.com/Xalior/openFPGA-Gauntlet",
-            "version": "0.0.1-sleep.3",
-            "date_release": "2026-12-13"
+            "version": "0.9.1",
+            "date_release": "2026-12-14"
         },
         "framework": {
             "target_product": "Analogue Pocket",

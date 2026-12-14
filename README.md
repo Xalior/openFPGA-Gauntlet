@@ -14,6 +14,17 @@ This core supports the arcade games that run on the Atari Gauntlet board.  The l
 
 ## Features
 
+### Save States and Sleep
+
+The core supports Memories (save states) and the Pocket's sleep mode.
+
+* To make a Memory during play, press Analogue + Up. To load one, open the Analogue menu and select Memories.
+* To put the Pocket to sleep, press the Power button. Press it again to continue from the same point.
+
+A Memory holds the full state of the game: both CPUs, all game RAM, the EEPROM, the custom registers, and the speech and sound effect chips. The YM2151 music chip has its registers restored, but not its internal note position. When a Memory is made while a music note is held, that note starts again from its beginning after the load.
+
+A load causes a short gap in the sound. A Memory from one game does not load into a different game.
+
 ### Service Mode
 
 Toggling "Service mode" in the interact menu will reset the game to its service menu.  From here you can set the difficulty, health-per-coin, and other game parameters, as well as run through the various diagnostics tests.
@@ -52,6 +63,8 @@ Fire Right -- Trigger R2
 
 Install the contents of the release to the root of the SD card.
 
+This core installs as `Cores/Xalior.Gauntlet`. It does not replace the original core by obsidian, `Cores/obsidian.Gauntlet`, and both can be on the same card. Both cores use the same ROM files.
+
 Place the necessary `.rom` files for the supported games onto the SD card under `Assets/gauntlet/common`.
 
 To generate the `.rom` format binaries used by this core, you must use the MRA files included in this repo, along with the corresponding ROMs from the most recent MAME release.
@@ -59,6 +72,9 @@ To generate the `.rom` format binaries used by this core, you must use the MRA f
 In order to play Vindicators part 2, you must run [a python script](https://github.com/MiSTer-devel/Arcade-Gauntlet_MiSTer/blob/main/scripts/descramble_2J.py) `descramble_2J.py 136059-1184.2j 136059-1184.des.2j` to descramble the address lines, and then copy the binary output file `136059-1184.des.2j` into the zip file with the original ROMs.
 
 ## History
+
+v0.9.1
+* Save states (Memories) and sleep support.
 
 v0.9.0
 * Initial Release.
